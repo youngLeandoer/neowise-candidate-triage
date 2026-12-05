@@ -37,32 +37,48 @@
     ]);
     const invalidInput = "Введите текст заявки.";
     const manualReview = "Требуется ручной разбор. Выберите тему и подготовьте ответ самостоятельно.";
-    let latestSubmission = 0;
+    const REQUEST_TIMEOUT_MS = 2000;
+    let activeRequest;
 
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const submission = ++latestSubmission;
-      const text = message.value.trim();
+    function clearResult() {
+      const previousRequest = activeRequest;
+      activeRequest = undefined;
+      previousRequest?.abort();
       result.hidden = true;
       topic.textContent = "";
       draft.value = "";
+      status.textContent = "";
+    }
 
+    message.addEventListener("input", clearResult);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearResult();
+      const text = message.value.trim();
       if (!text) {
         status.textContent = invalidInput;
         message.focus();
         return;
       }
 
+      const request = new AbortController();
+      activeRequest = request;
+      const timer = setTimeout(() => request.abort(), REQUEST_TIMEOUT_MS);
       status.textContent = "Разбираем заявку…";
       try {
         const reply = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text }),
+          signal: request.signal,
         });
         const data = await reply.json();
-        if (submission !== latestSubmission) return;
+        if (request !== activeRequest) return;
 
+        if (reply.status === 413 && data?.status === "payload_too_large") {
+          status.textContent = "Заявка слишком большая. Сократите текст или разберите её вручную.";
+          return;
+        }
         if (reply.status === 400 && data?.status === "invalid_input") {
           status.textContent = invalidInput;
           message.focus();
@@ -81,7 +97,10 @@
         result.hidden = false;
         status.textContent = "Черновик готов. Проверьте его перед отправкой.";
       } catch {
-        if (submission === latestSubmission) status.textContent = manualReview;
+        if (request === activeRequest) status.textContent = manualReview;
+      } finally {
+        clearTimeout(timer);
+        if (request === activeRequest) activeRequest = undefined;
       }
     });
   </script>
